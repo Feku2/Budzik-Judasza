@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Budzik</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --accent: #ffb703;
+            --panel: rgba(20, 24, 38, 0.92);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            min-height: 100vh;
+            margin: 0;
+            display: grid;
+            place-items: center;
+            overflow-x: hidden;
+            font-family: Inter, system-ui, sans-serif;
+            color: #fff;
+            background:
+                radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.18), transparent 32rem),
+                linear-gradient(145deg, #111827, #080b12);
+        }
+
+        .alarm {
+            width: min(480px, calc(100% - 32px));
+            margin: 24px 0;
+            padding: 32px;
+            text-align: center;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 24px;
+            background: var(--panel);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42);
+            backdrop-filter: blur(12px);
+        }
+
+        .clock {
+            margin: 0;
+            font-size: clamp(52px, 15vw, 82px);
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.05em;
+        }
+
+        .date {
+            margin: 10px 0 28px;
+            color: #9da7bd;
+            font-size: 15px;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+
+        label {
+            grid-column: 1 / -1;
+            text-align: left;
+            color: #bfc7d8;
+            font-size: 14px;
+        }
+
+        input[type="time"] {
+            width: 100%;
+            height: 52px;
+            grid-column: 1 / -1;
+            border: 1px solid #3b4355;
+            border-radius: 12px;
+            padding: 0 14px;
+            color: #fff;
+            background: #171c2a;
+            font: inherit;
+            font-size: 20px;
+            text-align: center;
+        }
+
+        button {
+            height: 52px;
+            border: 0;
+            border-radius: 12px;
+            color: #171204;
+            background: var(--accent);
+            font: inherit;
+            font-weight: 800;
+            cursor: pointer;
+            transition: transform 0.15s, filter 0.15s;
+        }
+
+        button:hover {
+            filter: brightness(1.08);
+            transform: translateY(-1px);
+        }
+
+        button:active {
+            transform: translateY(1px);
+        }
+
+        #stop {
+            display: none;
+            grid-column: 1 / -1;
+            color: #fff;
+            background: #dc2626;
+        }
+
+        #snooze {
+            display: none;
+            grid-column: 1 / -1;
+            color: #fff;
+            background: #586174;
+        }
+
+        .status {
+            min-height: 21px;
+            margin: 18px 0 0;
+            color: #cbd5e1;
+            font-size: 14px;
+        }
+
+        .alarm-list {
+            display: grid;
+            gap: 8px;
+            margin-top: 18px;
+            text-align: left;
+        }
+
+        .alarm-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            min-height: 48px;
+            padding: 8px 8px 8px 14px;
+            border: 1px solid #343c4d;
+            border-radius: 12px;
+            background: #171c2a;
+        }
+
+        .alarm-row strong {
+            font-size: 20px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .delete-alarm {
+            width: 36px;
+            height: 36px;
+            color: #fff;
+            background: #b91c1c;
+            font-size: 18px;
+        }
+
+        #clearAlarm {
+            grid-column: 1 / -1;
+        }
+
+        .ringing {
+            animation: pulse 0.8s ease-in-out infinite alternate;
+        }
+
+        @keyframes pulse {
+            from { box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42); }
+            to { box-shadow: 0 24px 90px rgba(255, 183, 3, 0.42); }
+        }
+    </style>
+</head>
+<body>
+    <main class="alarm" id="alarm">
+        <h1 class="clock" id="clock">00:00:00</h1>
+        <p class="date" id="date"></p>
+
+        <div class="controls">
+            <label for="alarmTime">Ustaw godzinę alarmu</label>
+            <input type="time" id="alarmTime" step="60">
+            <button type="button" id="setAlarm">Ustaw budzik</button>
+            <button type="button" id="clearAlarm">Usuń wszystkie</button>
+            <button type="button" id="stop">Wyłącz alarm</button>
+            <button type="button" id="snooze">Drzemka 5 min</button>
+        </div>
+
+        <div class="alarm-list" id="alarmList"></div>
+        <p class="status" id="status">Brak ustawionych alarmów</p>
+    </main>
+
+    <script>
+        const clock = document.getElementById("clock");
+        const dateLabel = document.getElementById("date");
+        const alarmTime = document.getElementById("alarmTime");
+        const setAlarmButton = document.getElementById("setAlarm");
+        const clearAlarmButton = document.getElementById("clearAlarm");
+        const stopButton = document.getElementById("stop");
+        const snoozeButton = document.getElementById("snooze");
+        const status = document.getElementById("status");
+        const alarm = document.getElementById("alarm");
+        const alarmList = document.getElementById("alarmList");
+
+        let alarms = JSON.parse(localStorage.getItem("alarms") || "[]");
+        let ringing = false;
+        let ringingAlarmId = null;
+        let audioContext = null;
+        let alarmInterval = null;
+        const triggeredToday = new Set();
+
+        function timeToMinutes(time) {
+            const [hours, minutes] = time.split(":").map(Number);
+            return hours * 60 + minutes;
+        }
+
+        function formatTime(date) {
+            return [date.getHours(), date.getMinutes(), date.getSeconds()]
+                .map(value => String(value).padStart(2, "0"))
+                .join(":");
+        }
+
+        function updateClock() {
+            const now = new Date();
+            clock.textContent = formatTime(now);
+            dateLabel.textContent = now.toLocaleDateString("pl-PL", {
+                weekday: "long",
+                day: "numeric",
+                month: "long",
+                year: "numeric"
+            });
+
+            if (!ringing) {
+                const currentMinutes = now.getHours() * 60 + now.getMinutes();
+                if (now.getSeconds() === 0) {
+                    const alarmToRing = alarms.find(item =>
+                        timeToMinutes(item.time) === currentMinutes &&
+                        !triggeredToday.has(`${now.toDateString()}-${item.id}`)
+                    );
+
+                    if (alarmToRing) {
+                        triggeredToday.add(`${now.toDateString()}-${alarmToRing.id}`);
+                        startRinging(alarmToRing.id);
+                    }
+                }
+            }
+        }
+
+        function playTone() {
+            audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+            const oscillator = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+
+            oscillator.type = "square";
+            oscillator.frequency.setValueAtTime(880, audioContext.currentTime);
+            gain.gain.setValueAtTime(0.08, audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.55);
+            oscillator.connect(gain);
+            gain.connect(audioContext.destination);
+            oscillator.start();
+            oscillator.stop(audioContext.currentTime + 0.55);
+        }
+
+        function startRinging(alarmId) {
+            ringing = true;
+            ringingAlarmId = alarmId;
+            alarm.classList.add("ringing");
+            const ringingAlarm = alarms.find(item => item.id === alarmId);
+            status.textContent = `Alarm o ${ringingAlarm ? ringingAlarm.time : ""}!`;
+            stopButton.style.display = "block";
+            snoozeButton.style.display = "block";
+
+            playTone();
+            alarmInterval = setInterval(playTone, 900);
+        }
+
+        function stopRinging() {
+            ringing = false;
+            clearInterval(alarmInterval);
+            alarm.classList.remove("ringing");
+            stopButton.style.display = "none";
+            snoozeButton.style.display = "none";
+
+            if (ringingAlarmId !== null) {
+                removeAlarm(ringingAlarmId);
+            }
+            ringingAlarmId = null;
+            status.textContent = "Alarm wyłączony";
+        }
+
+        function saveAlarms() {
+            localStorage.setItem("alarms", JSON.stringify(alarms));
+            renderAlarms();
+        }
+
+        function removeAlarm(id) {
+            alarms = alarms.filter(item => item.id !== id);
+            saveAlarms();
+            status.textContent = alarms.length
+                ? `Pozostało alarmów: ${alarms.length}`
+                : "Brak ustawionych alarmów";
+        }
+
+        function renderAlarms() {
+            alarmList.innerHTML = "";
+
+            if (alarms.length === 0) {
+                alarmList.innerHTML = '<div class="alarm-row"><span>Brak alarmów</span></div>';
+                return;
+            }
+
+            alarms
+                .slice()
+                .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time))
+                .forEach(item => {
+                    const row = document.createElement("div");
+                    row.className = "alarm-row";
+
+                    const time = document.createElement("strong");
+                    time.textContent = item.time;
+
+                    const remove = document.createElement("button");
+                    remove.type = "button";
+                    remove.className = "delete-alarm";
+                    remove.textContent = "×";
+                    remove.setAttribute("aria-label", `Usuń alarm o ${item.time}`);
+                    remove.addEventListener("click", () => removeAlarm(item.id));
+
+                    row.append(time, remove);
+                    alarmList.appendChild(row);
+                });
+        }
+
+        setAlarmButton.addEventListener("click", () => {
+            if (!alarmTime.value) {
+                status.textContent = "Najpierw wybierz godzinę";
+                return;
+            }
+
+            const exists = alarms.some(item => item.time === alarmTime.value);
+            if (exists) {
+                status.textContent = `Alarm o ${alarmTime.value} już istnieje`;
+                return;
+            }
+
+            alarms.push({
+                id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                time: alarmTime.value
+            });
+            saveAlarms();
+            status.textContent = `Dodano alarm o ${alarmTime.value}`;
+        });
+
+        clearAlarmButton.addEventListener("click", () => {
+            alarms = [];
+            saveAlarms();
+            status.textContent = "Usunięto wszystkie alarmy";
+        });
+
+        stopButton.addEventListener("click", stopRinging);
+
+        snoozeButton.addEventListener("click", () => {
+            ringing = false;
+            clearInterval(alarmInterval);
+            alarm.classList.remove("ringing");
+            stopButton.style.display = "none";
+            snoozeButton.style.display = "none";
+
+            const snoozeTime = new Date(Date.now() + 5 * 60 * 1000);
+            const snoozeValue = `${String(snoozeTime.getHours()).padStart(2, "0")}:${String(snoozeTime.getMinutes()).padStart(2, "0")}`;
+            alarms = alarms.filter(item => item.id !== ringingAlarmId);
+            alarms.push({
+                id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                time: snoozeValue
+            });
+            saveAlarms();
+            ringingAlarmId = null;
+            status.textContent = `Drzemka — budzik zadzwoni o ${snoozeValue}`;
+        });
+
+        renderAlarms();
+        if (alarms.length > 0) {
+            status.textContent = `Ustawione alarmy: ${alarms.length}`;
+        }
+        updateClock();
+        setInterval(updateClock, 1000);
+    </script>
+</body>
+</html>
