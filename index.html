@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Budzik</title>
+    <title>Budzik-Judasza</title>
     <style>
         :root {
             color-scheme: dark;
@@ -67,7 +67,7 @@
             font-size: 14px;
         }
 
-        input[type="time"] {
+        input[type="number"] {
             width: 100%;
             height: 52px;
             grid-column: 1 / -1;
@@ -79,6 +79,14 @@
             font: inherit;
             font-size: 20px;
             text-align: center;
+        }
+
+        .base-date {
+            grid-column: 1 / -1;
+            margin: 0;
+            color: #9da7bd;
+            font-size: 13px;
+            text-align: left;
         }
 
         button {
@@ -146,6 +154,13 @@
             font-variant-numeric: tabular-nums;
         }
 
+        .alarm-row small {
+            display: block;
+            margin-top: 3px;
+            color: #9da7bd;
+            font-size: 12px;
+        }
+
         .delete-alarm {
             width: 36px;
             height: 36px;
@@ -174,9 +189,10 @@
         <p class="date" id="date"></p>
 
         <div class="controls">
-            <label for="alarmTime">Ustaw godzinę</label>
-            <input type="time" id="alarmTime" step="60">
-            <button type="button" id="setAlarm">Ustaw budzik</button>
+            <label for="alarmDelay">Czas od losowej daty bazowej (ms)</label>
+            <input type="number" id="alarmDelay" min="0" step="1" placeholder="np. 86400000">
+            <p class="base-date" id="baseDate"></p>
+            <button type="button" id="setAlarm">Dodaj alarm</button>
             <button type="button" id="clearAlarm">Usuń wszystkie</button>
             <button type="button" id="stop">Wyłącz alarm</button>
             <button type="button" id="snooze">Drzemka 5 min</button>
@@ -189,7 +205,7 @@
     <script>
         const clock = document.getElementById("clock");
         const dateLabel = document.getElementById("date");
-        const alarmTime = document.getElementById("alarmTime");
+        const alarmDelay = document.getElementById("alarmDelay");
         const setAlarmButton = document.getElementById("setAlarm");
         const clearAlarmButton = document.getElementById("clearAlarm");
         const stopButton = document.getElementById("stop");
@@ -197,17 +213,79 @@
         const status = document.getElementById("status");
         const alarm = document.getElementById("alarm");
         const alarmList = document.getElementById("alarmList");
+        const baseDateLabel = document.getElementById("baseDate");
 
-        let alarms = JSON.parse(localStorage.getItem("alarms") || "[]");
+        let alarms = loadAlarms();
         let ringing = false;
         let ringingAlarmId = null;
         let audioContext = null;
         let alarmInterval = null;
-        const triggeredToday = new Set();
+        let pendingBaseTimestamp = randomBaseTimestamp();
+        function loadAlarms() {
+            try {
+                const saved = JSON.parse(localStorage.getItem("alarms") || "[]");
+                if (!Array.isArray(saved)) {
+                    return [];
+                }
 
-        function timeToMinutes(time) {
-            const [hours, minutes] = time.split(":").map(Number);
-            return hours * 60 + minutes;
+                let migrated = false;
+                const loadedAlarms = saved.flatMap(item => {
+                    if (
+                        item &&
+                        typeof item.id === "string" &&
+                        Number.isFinite(item.targetTimestamp) &&
+                        Number.isFinite(item.baseTimestamp) &&
+                        Number.isFinite(item.delayMilliseconds)
+                    ) {
+                        return [item];
+                    }
+
+                    if (item && typeof item.id === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.time)) {
+                        const [hours, minutes] = item.time.split(":").map(Number);
+                        const targetDate = new Date();
+                        targetDate.setHours(hours, minutes, 0, 0);
+                        if (targetDate.getTime() <= Date.now()) {
+                            targetDate.setDate(targetDate.getDate() + 1);
+                        }
+
+                        const baseTimestamp = randomBaseTimestamp();
+                        migrated = true;
+                        return [{
+                            id: item.id,
+                            baseTimestamp,
+                            delayMilliseconds: targetDate.getTime() - baseTimestamp,
+                            targetTimestamp: targetDate.getTime()
+                        }];
+                    }
+
+                    return [];
+                });
+
+                if (migrated) {
+                    localStorage.setItem("alarms", JSON.stringify(loadedAlarms));
+                }
+                return loadedAlarms;
+            } catch (error) {
+                console.error("Nie udało się odczytać alarmów z pamięci przeglądarki.", error);
+                return [];
+            }
+        }
+
+        function randomBaseTimestamp() {
+            const earliest = new Date(2000, 0, 1).getTime();
+            const latest = Date.now();
+            return Math.floor(earliest + Math.random() * (latest - earliest));
+        }
+
+        function formatDateTime(timestamp) {
+            return new Date(timestamp).toLocaleString("pl-PL", {
+                dateStyle: "medium",
+                timeStyle: "short"
+            });
+        }
+
+        function renderBaseDate() {
+            baseDateLabel.textContent = `Data bazowa: ${formatDateTime(pendingBaseTimestamp)}`;
         }
 
         function formatTime(date) {
@@ -227,17 +305,9 @@
             });
 
             if (!ringing) {
-                const currentMinutes = now.getHours() * 60 + now.getMinutes();
-                if (now.getSeconds() === 0) {
-                    const alarmToRing = alarms.find(item =>
-                        timeToMinutes(item.time) === currentMinutes &&
-                        !triggeredToday.has(`${now.toDateString()}-${item.id}`)
-                    );
-
-                    if (alarmToRing) {
-                        triggeredToday.add(`${now.toDateString()}-${alarmToRing.id}`);
-                        startRinging(alarmToRing.id);
-                    }
+                const alarmToRing = alarms.find(item => item.targetTimestamp <= now.getTime());
+                if (alarmToRing) {
+                    startRinging(alarmToRing.id);
                 }
             }
         }
@@ -262,7 +332,7 @@
             ringingAlarmId = alarmId;
             alarm.classList.add("ringing");
             const ringingAlarm = alarms.find(item => item.id === alarmId);
-            status.textContent = `Alarm o ${ringingAlarm ? ringingAlarm.time : ""}!`;
+            status.textContent = `Alarm! Termin: ${ringingAlarm ? formatDateTime(ringingAlarm.targetTimestamp) : ""}`;
             stopButton.style.display = "block";
             snoozeButton.style.display = "block";
 
@@ -278,9 +348,10 @@
             snoozeButton.style.display = "none";
 
             if (ringingAlarmId !== null) {
-                removeAlarm(ringingAlarmId);
+                const alarmId = ringingAlarmId;
+                ringingAlarmId = null;
+                removeAlarm(alarmId);
             }
-            ringingAlarmId = null;
             status.textContent = "Alarm wyłączony";
         }
 
@@ -291,6 +362,14 @@
 
         function removeAlarm(id) {
             alarms = alarms.filter(item => item.id !== id);
+            if (ringingAlarmId === id) {
+                ringing = false;
+                ringingAlarmId = null;
+                clearInterval(alarmInterval);
+                alarm.classList.remove("ringing");
+                stopButton.style.display = "none";
+                snoozeButton.style.display = "none";
+            }
             saveAlarms();
             status.textContent = alarms.length
                 ? `Pozostało alarmów: ${alarms.length}`
@@ -307,44 +386,64 @@
 
             alarms
                 .slice()
-                .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time))
+                .sort((a, b) => a.targetTimestamp - b.targetTimestamp)
                 .forEach(item => {
                     const row = document.createElement("div");
                     row.className = "alarm-row";
 
-                    const time = document.createElement("strong");
-                    time.textContent = item.time;
+                    const details = document.createElement("div");
+                    const target = document.createElement("strong");
+                    target.textContent = formatDateTime(item.targetTimestamp);
+                    const base = document.createElement("small");
+                    base.textContent = `Baza: ${formatDateTime(item.baseTimestamp)} · ${item.delayMilliseconds} ms`;
+                    details.append(target, base);
 
                     const remove = document.createElement("button");
                     remove.type = "button";
                     remove.className = "delete-alarm";
                     remove.textContent = "×";
-                    remove.setAttribute("aria-label", `Usuń alarm o ${item.time}`);
+                    remove.setAttribute("aria-label", `Usuń alarm na ${formatDateTime(item.targetTimestamp)}`);
                     remove.addEventListener("click", () => removeAlarm(item.id));
 
-                    row.append(time, remove);
+                    row.append(details, remove);
                     alarmList.appendChild(row);
                 });
         }
 
         setAlarmButton.addEventListener("click", () => {
-            if (!alarmTime.value) {
-                status.textContent = "Najpierw wybierz godzinę";
+            if (alarmDelay.value === "" || !Number.isSafeInteger(Number(alarmDelay.value))) {
+                status.textContent = "Podaj poprawną liczbę całkowitą milisekund";
                 return;
             }
 
-            const exists = alarms.some(item => item.time === alarmTime.value);
-            if (exists) {
-                status.textContent = `Alarm o ${alarmTime.value} już istnieje`;
+            const delayMilliseconds = Number(alarmDelay.value);
+            if (delayMilliseconds < 0) {
+                status.textContent = "Liczba milisekund nie może być ujemna";
+                return;
+            }
+
+            const baseTimestamp = pendingBaseTimestamp;
+            const targetTimestamp = baseTimestamp + delayMilliseconds;
+            if (
+                !Number.isSafeInteger(targetTimestamp) ||
+                !Number.isFinite(new Date(targetTimestamp).getTime()) ||
+                targetTimestamp <= Date.now()
+            ) {
+                status.textContent = "Wynikowy termin jest w przeszłości. Podaj więcej milisekund.";
                 return;
             }
 
             alarms.push({
                 id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                time: alarmTime.value
+                baseTimestamp,
+                delayMilliseconds,
+                targetTimestamp
             });
             saveAlarms();
-            status.textContent = `Dodano alarm o ${alarmTime.value}`;
+            status.textContent = `Dodano alarm na ${formatDateTime(targetTimestamp)}`;
+            alarmDelay.value = "";
+            pendingBaseTimestamp = randomBaseTimestamp();
+            renderBaseDate();
         });
 
         clearAlarmButton.addEventListener("click", () => {
@@ -362,19 +461,22 @@
             stopButton.style.display = "none";
             snoozeButton.style.display = "none";
 
-            const snoozeTime = new Date(Date.now() + 5 * 60 * 1000);
-            const snoozeValue = `${String(snoozeTime.getHours()).padStart(2, "0")}:${String(snoozeTime.getMinutes()).padStart(2, "0")}`;
             alarms = alarms.filter(item => item.id !== ringingAlarmId);
+            const snoozeBase = Date.now();
+            const snoozeTarget = snoozeBase + 5 * 60 * 1000;
             alarms.push({
                 id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                time: snoozeValue
+                baseTimestamp: snoozeBase,
+                delayMilliseconds: 5 * 60 * 1000,
+                targetTimestamp: snoozeTarget
             });
             saveAlarms();
             ringingAlarmId = null;
-            status.textContent = `Drzemka — budzik zadzwoni o ${snoozeValue}`;
+            status.textContent = `Drzemka — alarm zadzwoni ${formatDateTime(snoozeTarget)}`;
         });
 
         renderAlarms();
+        renderBaseDate();
         if (alarms.length > 0) {
             status.textContent = `Ustawione alarmy: ${alarms.length}`;
         }
